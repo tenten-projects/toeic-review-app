@@ -91,6 +91,8 @@ a:hover { color: var(--color-primary-hover); }
   max-width: var(--container);
   margin: 0 auto;
   padding: 0 var(--space-4);
+  padding-left: max(var(--space-4), env(safe-area-inset-left));
+  padding-right: max(var(--space-4), env(safe-area-inset-right));
 }
 
 main { padding-top: var(--space-5); padding-bottom: var(--space-6); }
@@ -179,6 +181,9 @@ main:focus { outline: none; }
   background: var(--color-primary-soft);
   box-shadow: inset 0 -3px 0 var(--color-primary);
 }
+
+/* タブバー用のアイコン（スマホだけで表示する） */
+.nav-icon { display: none; }
 
 .site-footer {
   color: var(--color-muted);
@@ -493,6 +498,10 @@ input:focus-visible, textarea:focus-visible { border-color: var(--color-focus); 
 /* 編集画面：復習状況（編集しても変わらないもの）の表示 */
 .edit-status { color: var(--color-muted); font-size: 0.9rem; margin: 0 0 var(--space-4); }
 
+/* 登録フォームの開閉ボタン（スマホだけで使う。PC ではフォームを常に表示する） */
+.form-toggle-input,
+.form-toggle { display: none; }
+
 /* 削除確認 */
 .confirm-target { background: var(--color-bg); border-radius: var(--radius-sm); padding: var(--space-3) var(--space-4); }
 
@@ -730,14 +739,80 @@ input:focus-visible, textarea:focus-visible { border-color: var(--color-focus); 
 
 /* ---------- 8. スマートフォン向けの調整（画面幅 600px 以下） ---------- */
 @media (max-width: 600px) {
-  .container { padding: 0 var(--space-3); }
+  :root { --tabbar-height: 60px; }  /* タブバーの高さ（セーフエリアの分は含まない） */
+  .container {
+    padding: 0 var(--space-3);
+    padding-left: max(var(--space-3), env(safe-area-inset-left));
+    padding-right: max(var(--space-3), env(safe-area-inset-right));
+  }
+  /* タブバーに隠れないよう、ページの下に「タブバー＋セーフエリア」分の余白を空ける */
+  body { padding-bottom: calc(var(--tabbar-height) + env(safe-area-inset-bottom)); }
   main { padding-top: var(--space-4); }
   h1 { font-size: 1.3rem; }
   .card { padding: var(--space-4); margin-bottom: var(--space-4); }
-  .header-inner { flex-direction: column; align-items: stretch; }
-  .nav-list { justify-content: space-between; }
-  .nav-list li { flex: 1 1 auto; }  /* 4項目を、文字数に合わせた幅で1行に並べる */
-  .nav-list a { justify-content: center; padding: 0 var(--space-1); font-size: 0.85rem; white-space: nowrap; }
+
+  /* ---- 画面下部に固定するタブバー ---- */
+  .main-nav {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 20;
+    background: var(--color-surface);
+    border-top: 1px solid var(--color-border);
+    box-shadow: 0 -2px 8px rgba(15, 23, 42, 0.06);
+    /* iPhone の画面下端の操作バー（ホームインジケーター）と重ならないようにする */
+    padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  }
+  .nav-list { display: grid; grid-template-columns: repeat(4, 1fr); gap: 0; }  /* 4つを同じ幅で並べる */
+  .nav-list li { min-width: 0; }
+  .nav-list a {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    min-height: var(--tabbar-height);
+    padding: var(--space-1) 2px;
+    border-radius: 0;
+    font-size: 0.68rem;      /* 幅320pxでも「ダッシュボード」が1行に収まる大きさ */
+    line-height: 1.2;
+    white-space: nowrap;
+  }
+  .nav-icon {
+    display: block;
+    width: 24px;
+    height: 24px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 2;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+  /* 今いるページ：色・背景・上の線・太字で示す（色だけに頼らない） */
+  .nav-list a[aria-current="page"] {
+    color: var(--color-primary);
+    background: var(--color-primary-soft);
+    box-shadow: inset 0 3px 0 var(--color-primary);
+    font-weight: 700;
+  }
+
+  /* ---- 単語一覧：登録フォームを折りたたむ ---- */
+  .word-form-card { position: relative; }
+  /* チェックボックス本体は見えなくするが、キーボード操作（Tab・スペース）はできるように残す */
+  .form-toggle-input { display: block; position: absolute; opacity: 0; width: 1px; height: 1px; margin: 0; }
+  .form-toggle { display: flex; width: 100%; }
+  .form-toggle-input:focus-visible + .form-toggle { outline: 3px solid var(--color-focus); outline-offset: 2px; }
+  .form-toggle-close { display: none; }
+  .form-toggle-input:checked + .form-toggle {
+    background: var(--color-surface);
+    color: var(--color-text);
+    border-color: var(--color-border);
+  }
+  .form-toggle-input:checked + .form-toggle .form-toggle-open { display: none; }
+  .form-toggle-input:checked + .form-toggle .form-toggle-close { display: inline; }
+  .form-toggle-body { display: none; margin-top: var(--space-4); }
+  .form-toggle-input:checked ~ .form-toggle-body { display: block; }
   .summary-grid { grid-template-columns: repeat(2, 1fr); gap: var(--space-2); }
   .summary-value { font-size: 1.6rem; }
   .flashcard { padding: var(--space-5) var(--space-4); }

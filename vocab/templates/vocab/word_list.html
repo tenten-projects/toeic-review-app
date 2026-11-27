@@ -11,13 +11,24 @@
   {# 今日復習する単語がある場合は、ページ上部で知らせる #}
   {% if due_count %}
     <div class="today-banner">
-      <p>今日は {{ due_count }}語 の復習があります。</p>
+      <p>今日は {{ due_count }}件 の復習があります。</p>
       <a class="btn btn-primary" href="{% url 'vocab:review' %}">復習を始める</a>
     </div>
   {% endif %}
 
   {# ===== 単語の登録フォーム ===== #}
-  <section class="card" aria-labelledby="form-title">
+  {# スマホでは折りたたみ式にする（PCでは常に表示）。                                  #}
+  {# 開閉はチェックボックスの状態で切り替える（JavaScript 不要。開閉しても入力内容は消えない）。 #}
+  {# 入力エラーがあるときと、まだ1件も登録していないときは、最初から開いた状態にする。         #}
+  <section class="card word-form-card" aria-labelledby="form-title">
+    <input type="checkbox" id="word-form-toggle" class="form-toggle-input" aria-controls="word-form-body"
+           {% if form.errors or not words %}checked{% endif %}>
+    <label for="word-form-toggle" class="btn btn-primary form-toggle">
+      <span class="form-toggle-open">＋ 単語・熟語を登録</span>
+      <span class="form-toggle-close">－ 登録フォームを閉じる</span>
+    </label>
+
+    <div id="word-form-body" class="form-toggle-body">
     <div class="card-header">
       <h2 id="form-title">単語・熟語を登録</h2>
       <p><span class="badge badge-required">必須</span> の項目は必ず入力してください</p>
@@ -39,6 +50,7 @@
 
       <button type="submit" class="btn btn-primary">登録する</button>
     </form>
+    </div>
   </section>
 
   {# ===== 登録済みの単語 ===== #}
