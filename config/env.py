@@ -27,3 +27,28 @@ def load_env_file(path):
             if len(value) >= 2 and value[0] == value[-1] and value[0] in ('"', "'"):
                 value = value[1:-1]
             os.environ.setdefault(key, value)
+
+
+# PC 自身からのアクセス（http://127.0.0.1:8000/ など）。いつも許可する
+LOCAL_HOSTS = ['localhost', '127.0.0.1', '[::1]']
+
+
+def allowed_hosts_from_env(value):
+    """環境変数 DJANGO_ALLOWED_HOSTS の値から、Django の ALLOWED_HOSTS を作る
+
+    - 空（設定なし）: [] を返す。DEBUG=True の開発環境では、Django が localhost などを自動で許可する
+      （これまでと同じ動作）
+    - 'カンマ区切りのアドレス'（例: '192.168.1.10'）: PC 自身のアドレスに、そのアドレスを加えて返す。
+      ALLOWED_HOSTS を空でなくすると Django の自動許可がなくなるため、PC 自身のアドレスも明示的に入れる
+    - '*'（すべて許可）は、意図しない公開を防ぐため使えないようにする
+    """
+    hosts = [host.strip() for host in (value or '').split(',') if host.strip()]
+    if not hosts:
+        return []
+    if '*' in hosts:
+        from django.core.exceptions import ImproperlyConfigured
+        raise ImproperlyConfigured(
+            'DJANGO_ALLOWED_HOSTS に「*」（すべて許可）は使えません。'
+            'スマホから確認するときは、PC の IP アドレス（例: 192.168.1.10）だけを書いてください。'
+        )
+    return LOCAL_HOSTS + [host for host in hosts if host not in LOCAL_HOSTS]

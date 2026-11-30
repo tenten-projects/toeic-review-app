@@ -9,7 +9,8 @@ from pathlib import Path
 from unittest import mock
 from zoneinfo import ZoneInfo
 
-from config.env import load_env_file
+from config.env import allowed_hosts_from_env, load_env_file
+from django.core.exceptions import ImproperlyConfigured
 from django.apps import apps
 from django.contrib.staticfiles import finders
 from django.template.loader import get_template
@@ -767,7 +768,7 @@ class UITests(TestCase):
             with self.subTest(page=name):
                 self.assertContains(response, '<main id="main"')
                 self.assertContains(response, 'href="#main"')
-                self.assertContains(response, '<nav aria-label="メインメニュー">')
+                self.assertContains(response, '<nav class="main-nav" aria-label="メインメニュー">')
                 self.assertContains(response, '<h1', count=1)  # 見出しの一番上は1ページに1つ
 
     def test_navigation_marks_current_page(self):
@@ -812,7 +813,7 @@ class UITests(TestCase):
         Word.objects.create(english='invoice', meaning='請求書', next_review_at=FIXED_NOW)
         Word.objects.create(english='later', meaning='後で', next_review_at=FIXED_NOW + timedelta(days=3))
         response = self.get('vocab:word_list')
-        self.assertContains(response, '今日は 1語 の復習があります。')
+        self.assertContains(response, '今日は 1件 の復習があります。')
         self.assertContains(response, 'class="word-item is-due"', count=1)
 
     def test_word_list_hides_banner_when_nothing_due(self):
@@ -1137,7 +1138,10 @@ class WordRegistrationViewTests(TestCase):
                 self.assertContains(response, f'<label for="id_pos_{code}" class="pos-button">{label}</label>', html=True)
                 self.assertContains(response, f'class="pos-input pos-input-{code}"')
         self.assertContains(response, '<details class="optional-field">', count=3)  # 任意の3項目は閉じている
-        self.assertContains(response, ' checked', count=1)  # 最初はどの品詞も選ばれていない（選ばれているのは種類の「英単語」だけ）
+        # 最初はどの品詞も選ばれていない（checked は、種類の「英単語」と、
+        # まだ1件も登録していないため開いた状態の登録フォームの開閉ボタンの2つだけ）
+        self.assertContains(response, ' checked', count=2)
+        self.assertNotContains(response, 'class="pos-toggle" id="id_pos_noun" checked')
         self.assertContains(response, 'value="word" id="id_entry_type_0" checked')
 
     def test_word_list_shows_grouped_details(self):
@@ -1813,8 +1817,10 @@ class RandomReviewViewTests(TestCase):
 
     def test_navigation_has_random_review(self):
         response = self.client.get(reverse('vocab:random_setup'))
-        self.assertContains(response, f'<a href="{reverse("vocab:random_setup")}" aria-current="page">ランダム復習</a>', html=True)
-        self.assertContains(response, f'<a href="{reverse("vocab:review")}">今日の復習</a>', html=True)
+        self.assertContains(response, f'<a href="{reverse("vocab:random_setup")}" aria-current="page">')
+        self.assertContains(response, '<span class="nav-label">ランダム復習</span>', html=True)
+        self.assertContains(response, f'<a href="{reverse("vocab:review")}">')  # 今のページ以外は aria-current なし
+        self.assertContains(response, '<span class="nav-label">今日の復習</span>', html=True)
 
 
 # ---------------------------------------------------------------------------
@@ -2161,3 +2167,162 @@ class WordingTests(TestCase):
         response = self.client.get(reverse('vocab:word_list'))
         self.assertContains(response, '<h2 id="list-title">登録した単語・熟語</h2>', html=True)
         self.assertContains(response, '<p>1件</p>', html=True)
+
+
+# ---------------------------------------------------------------------------
+# スマホ向けUI（タブバー・登録フォームの折りたたみ）
+# ---------------------------------------------------------------------------
+
+class MobileUITests(TestCase):
+
+    def setUp(self):
+        self.css = Path(finders.find('vocab/css/style.css')).read_text(encoding='utf-8')
+        self.mobile_css = self.css[self.css.index('@media (max-width: 600px)'):]
+        self.desktop_css = self.css[:self.css.index('@media (max-width: 600px)')]
+
+    def get(self, url_name='vocab:word_list'):
+        with freeze_time(FIXED_NOW):
+            return self.client.get(reverse(url_name))
+
+    # ----- タブバー -----
+
+    def test_viewport_allows_safe_area(self):
+        self.assertContains(self.get(), 'content="width=device-width, initial-scale=1, viewport-fit=cover"')
+
+    def test_navigation_has_icon_and_label_for_each_page(self):
+        response = self.get('vocab:dashboard')
+        self.assertContains(response, '<svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">', count=4)
+        for label in ('単語一覧', '今日の復習', 'ランダム復習', 'ダッシュボード'):
+            with self.subTest(label=label):
+                self.assertContains(response, f'<span class="nav-label">{label}</span>', html=True)
+        # 今いるページは aria-current で示す（タブバーでも色・線・太字で表示される）
+        self.assertContains(response, f'<a href="{reverse("vocab:dashboard")}" aria-current="page">')
+
+    def test_tab_bar_is_fixed_to_bottom_only_on_mobile(self):
+        self.assertIn('.main-nav {\n    position: fixed;', self.mobile_css)
+        self.assertIn('bottom: 0;', self.mobile_css)
+        self.assertIn('grid-template-columns: repeat(4, 1fr)', self.mobile_css)
+        self.assertNotIn('position: fixed', self.desktop_css)  # PC ではナビゲーションを固定しない
+        self.assertIn('.nav-icon { display: none; }', self.desktop_css)  # PC ではアイコンを出さない
+
+    def test_tab_bar_respects_safe_area(self):
+        self.assertIn('padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);',
+                      self.mobile_css)
+        # ページの最後がタブバーに隠れないよう、同じ高さの余白を空ける
+        self.assertIn('body { padding-bottom: calc(var(--tabbar-height) + env(safe-area-inset-bottom)); }', self.mobile_css)
+        self.assertIn('min-height: var(--tabbar-height);', self.mobile_css)
+
+    def test_current_tab_is_not_shown_by_color_only(self):
+        rule = self.mobile_css[self.mobile_css.index('.nav-list a[aria-current="page"]'):]
+        rule = rule[:rule.index('}')]
+        self.assertIn('box-shadow: inset 0 3px 0 var(--color-primary);', rule)
+        self.assertIn('font-weight: 700;', rule)
+
+    # ----- 登録フォームの折りたたみ -----
+
+    def toggle_tag(self, response):
+        match = re.search(r'<input type="checkbox" id="word-form-toggle"[^>]*>', response.content.decode())
+        self.assertIsNotNone(match)
+        return match.group(0)
+
+    def test_form_is_closed_when_words_exist(self):
+        make_level_word('apple', 0)
+        response = self.get()
+        tag = self.toggle_tag(response)
+        self.assertNotIn('checked', tag)
+        self.assertNotIn('name=', tag)  # 開閉用なので、フォームの送信内容には含めない
+        self.assertContains(response, '<span class="form-toggle-open">＋ 単語・熟語を登録</span>', html=True)
+
+    def test_form_is_open_when_no_words(self):
+        self.assertIn('checked', self.toggle_tag(self.get()))
+
+    def test_form_stays_open_with_input_on_error(self):
+        make_level_word('apple', 0)
+        with freeze_time(FIXED_NOW):
+            response = self.client.post(reverse('vocab:word_list'), {'english': 'invoice', 'pos_noun': 'on', 'meanings_noun': ''})
+        self.assertEqual(response.status_code, 200)
+        self.assertIn('checked', self.toggle_tag(response))
+        self.assertContains(response, 'value="invoice"')  # 入力した内容は残る
+        self.assertEqual(Word.objects.count(), 1)
+
+    def test_toggle_is_outside_of_the_form(self):
+        content = self.get().content.decode()
+        self.assertLess(content.index('id="word-form-toggle"'), content.index('<form method="post"'))
+
+    def test_form_toggle_only_on_mobile(self):
+        self.assertIn('.form-toggle-input,\n.form-toggle { display: none; }', self.desktop_css)  # PC では常にフォームを表示
+        self.assertIn('.form-toggle-body { display: none;', self.mobile_css)
+        self.assertIn('.form-toggle-input:checked ~ .form-toggle-body { display: block; }', self.mobile_css)
+        self.assertIn('.form-toggle-input:focus-visible + .form-toggle', self.mobile_css)  # キーボードでも操作できる
+
+    def test_registration_still_works(self):
+        make_level_word('apple', 0)
+        with freeze_time(FIXED_NOW):
+            response = self.client.post(reverse('vocab:word_list'), {'english': 'invoice', 'pos_noun': 'on', 'meanings_noun': '請求書'})
+        self.assertRedirects(response, reverse('vocab:word_list'), fetch_redirect_response=False)
+        self.assertTrue(Word.objects.filter(english='invoice').exists())
+
+    # ----- 文言 -----
+
+    def test_due_banner_counts_with_ken(self):
+        make_level_word('apple', 0, next_review_at=FIXED_NOW)
+        make_level_word('select A from B', 0, next_review_at=FIXED_NOW)
+        self.assertContains(self.get(), '今日は 2件 の復習があります。')
+
+
+# ---------------------------------------------------------------------------
+# 同じ Wi-Fi のスマホからの確認用：ALLOWED_HOSTS を .env から読み込む
+# ---------------------------------------------------------------------------
+
+class AllowedHostsFromEnvTests(TestCase):
+
+    def test_empty_keeps_previous_behavior(self):
+        # 設定がなければ空のまま（DEBUG=True の開発環境では localhost などが自動で許可される）
+        for value in ('', '   ', ',', None):
+            with self.subTest(value=value):
+                self.assertEqual(allowed_hosts_from_env(value), [])
+
+    def test_lan_address_is_added_to_local_hosts(self):
+        # 空でなくすると Django の自動許可がなくなるので、PC 自身のアドレスも必ず入れる
+        self.assertEqual(allowed_hosts_from_env('192.168.1.10'),
+                         ['localhost', '127.0.0.1', '[::1]', '192.168.1.10'])
+
+    def test_comma_separated_and_spaces(self):
+        self.assertEqual(allowed_hosts_from_env(' 192.168.1.10 , mypc.local ,, 127.0.0.1'),
+                         ['localhost', '127.0.0.1', '[::1]', '192.168.1.10', 'mypc.local'])
+
+    def test_wildcard_is_rejected(self):
+        for value in ('*', '192.168.1.10,*'):
+            with self.subTest(value=value):
+                with self.assertRaisesMessage(ImproperlyConfigured, '「*」（すべて許可）は使えません'):
+                    allowed_hosts_from_env(value)
+
+    def test_settings_use_env_value(self):
+        settings_source = Path(__file__).resolve().parent.parent.joinpath('config', 'settings.py').read_text(encoding='utf-8')
+        self.assertIn("ALLOWED_HOSTS = allowed_hosts_from_env(os.environ.get('DJANGO_ALLOWED_HOSTS', ''))", settings_source)
+        self.assertIn('DEBUG = True', settings_source)  # 公開サーバー向けの設定には変えていない
+
+    def test_env_example_documents_setting_without_enabling_it(self):
+        example = Path(__file__).resolve().parent.parent.joinpath('.env.example').read_text(encoding='utf-8')
+        self.assertIn('# DJANGO_ALLOWED_HOSTS=192.168.1.10', example)
+        self.assertNotRegex(example, r'(?m)^DJANGO_ALLOWED_HOSTS=')  # 例はコメントのまま（初期状態では無効）
+
+    @override_settings(ALLOWED_HOSTS=allowed_hosts_from_env('192.168.1.10'))
+    def test_requests_from_phone_and_pc_are_allowed_but_others_are_not(self):
+        for host, status in [('192.168.1.10:8000', 200), ('127.0.0.1:8000', 200), ('localhost:8000', 200),
+                             ('192.168.1.99:8000', 400), ('example.com', 400)]:
+            with self.subTest(host=host):
+                self.assertEqual(Client(HTTP_HOST=host).get(reverse('vocab:word_list')).status_code, status)
+
+    @override_settings(ALLOWED_HOSTS=allowed_hosts_from_env('192.168.1.10'))
+    def test_form_post_from_phone_passes_csrf_check(self):
+        # スマホのブラウザと同じく、CSRF の確認を有効にして http://192.168.1.10:8000 から登録する
+        phone = Client(enforce_csrf_checks=True, HTTP_HOST='192.168.1.10:8000')
+        page = phone.get(reverse('vocab:word_list'))
+        token = re.search(r'name="csrfmiddlewaretoken" value="([^"]+)"', page.content.decode()).group(1)
+        with freeze_time(FIXED_NOW):
+            response = phone.post(reverse('vocab:word_list'),
+                                  {'csrfmiddlewaretoken': token, 'english': 'invoice', 'pos_noun': 'on', 'meanings_noun': '請求書'},
+                                  HTTP_ORIGIN='http://192.168.1.10:8000')
+        self.assertEqual(response.status_code, 302)
+        self.assertTrue(Word.objects.filter(english='invoice').exists())

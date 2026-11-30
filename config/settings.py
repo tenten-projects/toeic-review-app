@@ -15,7 +15,7 @@ from pathlib import Path
 
 from django.core.exceptions import ImproperlyConfigured
 
-from .env import load_env_file
+from .env import allowed_hosts_from_env, load_env_file
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -40,7 +40,10 @@ if not SECRET_KEY:
 # SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = True
 
-ALLOWED_HOSTS = []
+# アクセスを許可するホスト名。通常は空（DEBUG=True なので localhost などは自動で許可される）。
+# 同じ Wi-Fi のスマホから確認するときだけ、.env の DJANGO_ALLOWED_HOSTS に PC の IP アドレスを書く
+# （例: DJANGO_ALLOWED_HOSTS=192.168.1.10）。公開サーバー向けの設定ではない
+ALLOWED_HOSTS = allowed_hosts_from_env(os.environ.get('DJANGO_ALLOWED_HOSTS', ''))
 
 
 # Application definition
