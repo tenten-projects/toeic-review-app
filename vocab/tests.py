@@ -9,7 +9,8 @@ from pathlib import Path
 from unittest import mock
 from zoneinfo import ZoneInfo
 
-from config.env import load_env_file
+from config.env import allowed_hosts_from_env, load_env_file
+from django.core.exceptions import ImproperlyConfigured
 from django.apps import apps
 from django.contrib.staticfiles import finders
 from django.template.loader import get_template
@@ -2267,3 +2268,61 @@ class MobileUITests(TestCase):
         make_level_word('apple', 0, next_review_at=FIXED_NOW)
         make_level_word('select A from B', 0, next_review_at=FIXED_NOW)
         self.assertContains(self.get(), '今日は 2件 の復習があります。')
+
+
+# ---------------------------------------------------------------------------
+# 同じ Wi-Fi のスマホからの確認用：ALLOWED_HOSTS を .env から読み込む
+# ---------------------------------------------------------------------------
+
+class AllowedHostsFromEnvTests(TestCase):
+
+    def test_empty_keeps_previous_behavior(self):
+        # 設定がなければ空のまま（DEBUG=True の開発環境では localhost などが自動で許可される）
+        for value in ('', '   ', ',', None):
+            with self.subTest(value=value):
+                self.assertEqual(allowed_hosts_from_env(value), [])
+
+    def test_lan_address_is_added_to_local_hosts(self):
+        # 空でなくすると Django の自動許可がなくなるので、PC 自身のアドレスも必ず入れる
+        self.assertEqual(allowed_hosts_from_env('192.168.1.10'),
+                         ['localhost', '127.0.0.1', '[::1]', '192.168.1.10'])
+
+    def test_comma_separated_and_spaces(self):
+        self.assertEqual(allowed_hosts_from_env(' 192.168.1.10 , mypc.local ,, 127.0.0.1'),
+                         ['localhost', '127.0.0.1', '[::1]', '192.168.1.10', 'mypc.local'])
+
+    def test_wildcard_is_rejected(self):
+        for value in ('*', '192.168.1.10,*'):
+            with self.subTest(value=value):
+                with self.assertRaisesMessage(ImproperlyConfigured, '「*」（すべて許可）は使えません'):
+                    allowed_hosts_from_env(value)
+
+    def test_settings_use_env_value(self):
+        settings_source = Path(__file__).resolve().parent.parent.joinpath('config', 'settings.py').read_text(encoding='utf-8')
+        self.assertIn("ALLOWED_HOSTS = allowed_hosts_from_env(os.environ.get('DJANGO_ALLOWED_HOSTS', ''))", settings_source)
+        self.assertIn('DEBUG = True', settings_source)  # 公開サーバー向けの設定には変えていない
+
+    def test_env_example_documents_setting_without_enabling_it(self):
+        example = Path(__file__).resolve().parent.parent.joinpath('.env.example').read_text(encoding='utf-8')
+        self.assertIn('# DJANGO_ALLOWED_HOSTS=192.168.1.10', example)
+        self.assertNotRegex(example, r'(?m)^DJANGO_ALLOWED_HOSTS=')  # 例はコメントのまま（初期状態では無効）
+
+    @override_settings(ALLOWED_HOSTS=allowed_hosts_from_env('192.168.1.10'))
+    def test_requests_from_phone_and_pc_are_allowed_but_others_are_not(self):
+        for host, status in [('192.168.1.10:8000', 200), ('127.0.0.1:8000', 200), ('localhost:8000', 200),
+                             ('192.168.1.99:8000', 400), ('example.com', 400)]:
+            with self.subTest(host=host):
+                self.assertEqual(Client(HTTP_HOST=host).get(reverse('vocab:word_list')).status_code, status)
+
+    @override_settings(ALLOWED_HOSTS=allowed_hosts_from_env('192.168.1.10'))
+    def test_form_post_from_phone_passes_csrf_check(self):
+        # スマホのブラウザと同じく、CSRF の確認を有効にして http://192.168.1.10:8000 から登録する
+        phone = Client(enforce_csrf_checks=True, HTTP_HOST='192.168.1.10:8000')
+        page = phone.get(reverse('vocab:word_list'))
+        token = re.search(r'name="csrfmiddlewaretoken" value="([^"]+)"', page.content.decode()).group(1)
+        with freeze_time(FIXED_NOW):
+            response = phone.post(reverse('vocab:word_list'),
+                                  {'csrfmiddlewaretoken': token, 'english': 'invoice', 'pos_noun': 'on', 'meanings_noun': '請求書'},
+                                  HTTP_ORIGIN='http://192.168.1.10:8000')
+        self.assertEqual(response.status_code, 302)
+        self.assertTrue(Word.objects.filter(english='invoice').exists())
